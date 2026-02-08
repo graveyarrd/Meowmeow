@@ -1,0 +1,2062 @@
+local Players = game:GetService("Players")
+local Camera = workspace.CurrentCamera
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local Math = math
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+    task.wait()
+    LocalPlayer = Players.LocalPlayer
+end
+local Mouse = LocalPlayer:GetMouse()
+
+local Settings = {
+    Prediction = 0.13298323,
+    Enabled = true,
+    SilentAimEnabled = true,
+    Offsets = {X = 0.1, Y = 0.1, JumpOffset = 0.2},
+    FOV = {
+        ShowFOV = true,
+        Size = 150,
+        Transparency = 0.3,
+        Shape = "ICOSAHEDRON",
+        RotationSpeed = 2,
+        FillCenter = true,
+        CenterAlpha = 0.15,
+        GlowEffect = true,
+        FollowTarget = false,
+        FollowMouse = false,
+        PrimaryColor = Color3.fromRGB(20, 20, 20),
+        SecondaryColor = Color3.fromRGB(40, 40, 40),
+        AccentColor = Color3.fromRGB(60, 60, 60),
+        GlowColor = Color3.fromRGB(10, 10, 10)
+    },
+    HitParts = {"Head", "UpperTorso", "HumanoidRootPart", "LowerTorso"},
+    TriggerBot = {
+        Enabled = false,
+        Delay = 0.03,
+        Prediction = 0,
+        Keybind = "E",
+        Checks = {
+            KnifeCheck = false,
+            ForcefieldCheck = false,
+            KnockedCheck = false,
+            AmmoCheck = false,
+        }
+    },
+    AutoPrediction = {
+        Enabled = false,
+        MinPrediction = 0.05,
+        MaxPrediction = 0.3,
+        BasePrediction = 0.132,
+        DistanceMultiplier = 0.001,
+        SpeedMultiplier = 0.002,
+        PingMultiplier = 0.0005,
+        UpdateInterval = 0.5
+    }
+}
+
+local IcosahedronLines = {}
+local IcosahedronVertices = {}
+local IcosahedronGlow = {}
+local pulseTime = 0
+
+local phi = (1 + math.sqrt(5)) / 2
+local icosahedronBaseVertices = {
+    Vector3.new(-1, phi, 0),
+    Vector3.new(1, phi, 0),
+    Vector3.new(-1, -phi, 0),
+    Vector3.new(1, -phi, 0),
+    Vector3.new(0, -1, phi),
+    Vector3.new(0, 1, phi),
+    Vector3.new(0, -1, -phi),
+    Vector3.new(0, 1, -phi),
+    Vector3.new(phi, 0, -1),
+    Vector3.new(phi, 0, 1),
+    Vector3.new(-phi, 0, -1),
+    Vector3.new(-phi, 0, 1)
+}
+
+for i, v in ipairs(icosahedronBaseVertices) do
+    icosahedronBaseVertices[i] = v.Unit
+end
+
+local icosahedronEdges = {
+    {1, 2}, {1, 6}, {1, 8}, {1, 11}, {1, 12},
+    {2, 6}, {2, 8}, {2, 9}, {2, 10},
+    {3, 4}, {3, 5}, {3, 7}, {3, 11}, {3, 12},
+    {4, 5}, {4, 7}, {4, 9}, {4, 10},
+    {5, 6}, {5, 10}, {5, 12},
+    {6, 10}, {6, 12},
+    {7, 8}, {7, 9}, {7, 11},
+    {8, 9}, {8, 11},
+    {9, 10},
+    {11, 12}
+}
+
+local function createIcosahedronVisuals()
+    for i = 1, #icosahedronEdges do
+        if not IcosahedronLines[i] then
+            local line = Drawing.new("Line")
+            line.Color = Settings.FOV.PrimaryColor
+            line.Visible = Settings.FOV.ShowFOV
+            line.Transparency = Settings.FOV.Transparency
+            line.Thickness = 2
+            IcosahedronLines[i] = line
+        end
+    end
+
+    for i = 1, 12 do
+        if not IcosahedronVertices[i] then
+            local vertex = Drawing.new("Circle")
+            vertex.Color = Settings.FOV.AccentColor
+            vertex.Visible = Settings.FOV.ShowFOV
+            vertex.Filled = true
+            vertex.Radius = 4
+            vertex.Transparency = 0.7
+            vertex.Thickness = 1
+            vertex.NumSides = 8
+            IcosahedronVertices[i] = vertex
+        end
+    end
+
+    if Settings.FOV.GlowEffect then
+        for i = 1, 8 do
+            if not IcosahedronGlow[i] then
+                local glow = Drawing.new("Circle")
+                glow.Color = Settings.FOV.GlowColor
+                glow.Visible = Settings.FOV.ShowFOV and Settings.FOV.GlowEffect
+                glow.Filled = true
+                glow.Radius = 1.5
+                glow.Transparency = 0.9
+                glow.Thickness = 0
+                glow.NumSides = 6
+                IcosahedronGlow[i] = glow
+            end
+        end
+    end
+end
+
+local function cleanupDrawings()
+    for i, line in ipairs(IcosahedronLines) do
+        if line and line.Remove then
+            pcall(function() line:Remove() end)
+        end
+        IcosahedronLines[i] = nil
+    end
+    
+    for i, vertex in ipairs(IcosahedronVertices) do
+        if vertex and vertex.Remove then
+            pcall(function() vertex:Remove() end)
+        end
+        IcosahedronVertices[i] = nil
+    end
+    
+    for i, glow in ipairs(IcosahedronGlow) do
+        if glow and glow.Remove then
+            pcall(function() glow:Remove() end)
+        end
+        IcosahedronGlow[i] = nil
+    end
+end
+
+local function handleCharacterChange()
+    cleanupDrawings()
+    task.wait(0.5)
+    createIcosahedronVisuals()
+    
+    for i = 1, #IcosahedronLines do
+        if IcosahedronLines[i] then
+            IcosahedronLines[i].Visible = Settings.FOV.ShowFOV
+        end
+    end
+    
+    for i = 1, 12 do
+        if IcosahedronVertices[i] then
+            IcosahedronVertices[i].Visible = Settings.FOV.ShowFOV
+        end
+    end
+    
+    for i = 1, 8 do
+        if IcosahedronGlow[i] then
+            IcosahedronGlow[i].Visible = Settings.FOV.ShowFOV and Settings.FOV.GlowEffect
+        end
+    end
+end
+
+createIcosahedronVisuals()
+
+LocalPlayer.CharacterAdded:Connect(handleCharacterChange)
+LocalPlayer.CharacterRemoving:Connect(function()
+    cleanupDrawings()
+end)
+
+local TriggerBotActive = false
+local LastShotTime = 0
+local SilentTarget, SilentHitPart = nil, nil
+local targetData = {
+    lastPosition = nil,
+    lastUpdate = 0,
+    isMoving = false,
+    moveSpeed = 0
+}
+
+local ping = 0
+local lastPingUpdate = 0
+local lastPredictionUpdate = 0
+
+local raycastParams = RaycastParams.new()
+raycastParams.FilterType = Enum.RaycastFilterType.Blacklist
+raycastParams.IgnoreWater = true
+
+local function updatePing()
+    if tick() - lastPingUpdate > 1 then
+        local startTime = tick()
+        pcall(function()
+            local response = game:HttpGet("http://google.com", true)
+        end)
+        ping = (tick() - startTime) * 1000
+        lastPingUpdate = tick()
+    end
+end
+
+local function calculateAutoPrediction(distance, targetSpeed)
+    if not Settings.AutoPrediction.Enabled then
+        return Settings.Prediction
+    end
+    
+    local base = Settings.AutoPrediction.BasePrediction
+    local distanceFactor = distance * Settings.AutoPrediction.DistanceMultiplier
+    local speedFactor = targetSpeed * Settings.AutoPrediction.SpeedMultiplier
+    local pingFactor = ping * Settings.AutoPrediction.PingMultiplier / 1000
+    
+    local prediction = base + distanceFactor + speedFactor + pingFactor
+    
+    local randomness = (math.random() * 0.04) - 0.02
+    prediction = prediction + randomness
+    
+    prediction = math.clamp(prediction, Settings.AutoPrediction.MinPrediction, Settings.AutoPrediction.MaxPrediction)
+    
+    return prediction
+end
+
+local function HasAmmo()
+    local tool = Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChildWhichIsA("Tool")
+    if not tool then return true end
+    for _, name in pairs({"CurrentAmmo", "Clip", "Mag", "Ammo"}) do
+        local val = tool:FindFirstChild(name)
+        if val and val:IsA("IntValue") and val.Value > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+local function IsValidTarget(character)
+    if not character or not character:FindFirstChildOfClass("Humanoid") then return false end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid.Health <= 0 or Players:GetPlayerFromCharacter(character) == Players.LocalPlayer then return false end
+    
+    if Settings.TriggerBot.Checks.KnifeCheck then
+        local tool = Players.LocalPlayer.Character and Players.LocalPlayer.Character:FindFirstChildWhichIsA("Tool")
+        if tool then
+            local name = tool.Name:lower()
+            if name:find("knife") or name:find("blade") or name:find("sword") or name:find("melee") or name:find("dagger") or name:find("combat") then
+                return false
+            end
+        end
+    end
+    
+    if Settings.TriggerBot.Checks.ForcefieldCheck then
+        if character:FindFirstChildOfClass("ForceField") or character:GetAttribute("Shield") or character:GetAttribute("Protected") then
+            return false
+        end
+    end
+    
+    if Settings.TriggerBot.Checks.KnockedCheck then
+        local bodyEffects = character:FindFirstChild("BodyEffects")
+        if bodyEffects then
+            if (bodyEffects:FindFirstChild("K.O") and bodyEffects["K.O"].Value) or (bodyEffects:FindFirstChild("Dead") and bodyEffects.Dead.Value) then
+                return false
+            end
+        elseif humanoid.Health < 4 then
+            return false
+        end
+    end
+    
+    if Settings.TriggerBot.Checks.AmmoCheck and not HasAmmo() then
+        return false
+    end
+    
+    return true
+end
+
+local function Shoot()
+    local playerCharacter = Players.LocalPlayer.Character
+    if not playerCharacter then return end
+    local tool = playerCharacter:FindFirstChildWhichIsA("Tool")
+    if tool and tool.Parent == playerCharacter then
+        tool:Activate()
+    end
+end
+
+RunService.RenderStepped:Connect(function()
+    updatePing()
+    
+    if tick() - lastPredictionUpdate > Settings.AutoPrediction.UpdateInterval then
+        if Settings.AutoPrediction.Enabled and SilentTarget and SilentTarget.Character then
+            local rootPart = SilentTarget.Character:FindFirstChild("HumanoidRootPart")
+            if rootPart then
+                local distance = (rootPart.Position - Camera.CFrame.Position).Magnitude
+                local targetSpeed = targetData.moveSpeed or 0
+                Settings.Prediction = calculateAutoPrediction(distance, targetSpeed)
+            end
+        end
+        lastPredictionUpdate = tick()
+    end
+    
+    if not Settings.TriggerBot.Enabled then return end
+    if not TriggerBotActive then return end
+    
+    local playerCharacter = Players.LocalPlayer.Character
+    if not playerCharacter then return end
+    
+    local tool = playerCharacter:FindFirstChildWhichIsA("Tool")
+    if not tool then return end
+    
+    raycastParams.FilterDescendantsInstances = {playerCharacter}
+    
+    local screenCenter = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2)
+    local ray = Camera:ViewportPointToRay(screenCenter.X, screenCenter.Y)
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, raycastParams)
+    
+    if result and result.Instance then
+        local model = result.Instance:FindFirstAncestorOfClass("Model")
+        if model and IsValidTarget(model) then
+            local humanoidRootPart = model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Torso") or model:FindFirstChild("UpperTorso")
+            if humanoidRootPart then
+                local distance = (humanoidRootPart.Position - ray.Origin).Magnitude
+                local travelTime = distance / 1000
+                
+                local predictionMultiplier = Settings.TriggerBot.Prediction
+                if Settings.AutoPrediction.Enabled then
+                    local targetSpeed = (humanoidRootPart.Velocity or Vector3.new()).Magnitude
+                    predictionMultiplier = calculateAutoPrediction(distance, targetSpeed)
+                end
+                
+                local predictedPosition = humanoidRootPart.Position + (humanoidRootPart.Velocity * predictionMultiplier)
+                
+                local finalRay = workspace:Raycast(ray.Origin, (predictedPosition - ray.Origin).Unit * distance, raycastParams)
+                if finalRay and finalRay.Instance and finalRay.Instance:IsDescendantOf(model) then
+                    if tick() - LastShotTime >= Settings.TriggerBot.Delay then
+                        Shoot()
+                        LastShotTime = tick()
+                    end
+                end
+            end
+        end
+    end
+end)
+
+local function getNearestHitPart()
+    local centerScreenPosition = Vector2.new(Camera.ViewportSize.X / 2, Camera.ViewportSize.Y / 2 - (GuiService:GetGuiInset().Y / 2))
+    local nearestPlayer, nearestHitPart
+    local localPlayer = Players.LocalPlayer
+    local closestDistance = math.huge
+
+    for _, player in ipairs(Players:GetPlayers()) do
+        if player ~= localPlayer and player.Character and player.Character:FindFirstChild("Humanoid") then
+            local humanoid = player.Character.Humanoid
+            if humanoid.Health > 10 then
+                for _, partName in pairs(Settings.HitParts) do
+                    local hitPart = player.Character:FindFirstChild(partName)
+                    if hitPart then
+                        local screenPosition, onScreen = Camera:WorldToViewportPoint(hitPart.Position)
+                        if onScreen then
+                            local distance = (centerScreenPosition - Vector2.new(screenPosition.X, screenPosition.Y)).Magnitude
+                            if distance <= Settings.FOV.Size and distance < closestDistance then
+                                closestDistance = distance
+                                nearestPlayer = player
+                                nearestHitPart = hitPart
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return nearestPlayer, nearestHitPart
+end
+
+RunService.RenderStepped:Connect(function()
+    SilentTarget, SilentHitPart = getNearestHitPart()
+end)
+
+local mt = getrawmetatable(game)
+local old = mt.__namecall
+setreadonly(mt, false)
+
+mt.__namecall = newcclosure(function(...)
+    local args = {...}
+    local methodName = getnamecallmethod()
+    local Plr, hitPart = SilentTarget, SilentHitPart
+
+    if methodName == "FireServer" and Settings.Enabled and Settings.SilentAimEnabled and Plr and Plr.Character and hitPart then
+        local velocity = hitPart.Velocity
+        local moveDirection = Plr.Character.Humanoid.MoveDirection
+        local walkSpeed = Plr.Character.Humanoid.WalkSpeed
+        local distance = (hitPart.Position - Camera.CFrame.Position).Magnitude
+        
+        local currentPrediction = Settings.Prediction
+        if Settings.AutoPrediction.Enabled then
+            local targetSpeed = velocity.Magnitude
+            currentPrediction = calculateAutoPrediction(distance, targetSpeed)
+        end
+        
+        local offset = (velocity * currentPrediction * (distance / 50)) + (moveDirection * walkSpeed * currentPrediction * 0.5)
+        
+        args[3] = hitPart.Position + offset + Vector3.new(Settings.Offsets.X, Settings.Offsets.Y + Settings.Offsets.JumpOffset, 0)
+    end
+
+    return old(unpack(args))
+end)
+
+setreadonly(mt, true)
+
+local function handleAutoAirShoot()
+    local debounce = false
+    RunService.Heartbeat:Connect(function()
+        if Settings.Enabled and SilentTarget then
+            local playerCharacter = Players.LocalPlayer.Character
+            local tool = playerCharacter and playerCharacter:FindFirstChildWhichIsA("Tool")
+            local enemyCharacter = SilentTarget and SilentTarget.Character
+            local enemyHumanoid = enemyCharacter and enemyCharacter:FindFirstChild("Humanoid")
+
+            if tool and enemyCharacter and enemyHumanoid and not debounce then
+                local currentState = enemyHumanoid:GetState()
+                if currentState == Enum.HumanoidStateType.Freefall or currentState == Enum.HumanoidStateType.Jumping then
+                    debounce = true
+                    task.spawn(function()
+                        task.wait(0.2)
+                        SilentHitPart = enemyCharacter:FindFirstChild(Settings.HitParts[math.random(1, #Settings.HitParts)]) or SilentHitPart
+                        if tool.Parent == playerCharacter then
+                            tool:Activate()
+                        end
+                        task.wait(0.35)
+                        debounce = false
+                    end)
+                end
+            end
+        end
+    end)
+end
+
+handleAutoAirShoot()
+Players.LocalPlayer.CharacterAdded:Connect(handleAutoAirShoot)
+
+RunService.RenderStepped:Connect(function()
+    if SilentTarget and SilentTarget.Character then
+        local newHitPart = SilentTarget.Character:FindFirstChild(Settings.HitParts[math.random(1, #Settings.HitParts)])
+        if newHitPart then
+            SilentHitPart = newHitPart
+        end
+    end
+end)
+
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local ScreenGui = Instance.new("ScreenGui")
+ScreenGui.Name = "MEOWGUY_SILENT_AIM_UI"
+ScreenGui.Parent = PlayerGui
+ScreenGui.ResetOnSpawn = false
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.IgnoreGuiInset = true
+
+local function showNotification(title, message, color)
+    local NotificationFrame = Instance.new("Frame")
+    NotificationFrame.Parent = ScreenGui
+    NotificationFrame.Size = UDim2.new(0, 300, 0, 80)
+    NotificationFrame.Position = UDim2.new(1, 10, 0.1, 0)
+    NotificationFrame.BackgroundColor3 = Color3.fromRGB(10, 10, 15)
+    NotificationFrame.BackgroundTransparency = 0.1
+    NotificationFrame.BorderSizePixel = 0
+    NotificationFrame.ZIndex = 1000
+    
+    local NotifCorner = Instance.new("UICorner")
+    NotifCorner.CornerRadius = UDim.new(0, 8)
+    NotifCorner.Parent = NotificationFrame
+    
+    local NotifStroke = Instance.new("UIStroke")
+    NotifStroke.Parent = NotificationFrame
+    NotifStroke.Color = color
+    NotifStroke.Thickness = 2
+    NotifStroke.Transparency = 0
+    
+    local TitleLabel = Instance.new("TextLabel")
+    TitleLabel.Parent = NotificationFrame
+    TitleLabel.Size = UDim2.new(1, -20, 0, 25)
+    TitleLabel.Position = UDim2.new(0, 10, 0, 10)
+    TitleLabel.BackgroundTransparency = 1
+    TitleLabel.TextColor3 = color
+    TitleLabel.Text = title
+    TitleLabel.TextSize = 16
+    TitleLabel.Font = Enum.Font.GothamBold
+    TitleLabel.TextXAlignment = Enum.TextXAlignment.Left
+    
+    local MessageLabel = Instance.new("TextLabel")
+    MessageLabel.Parent = NotificationFrame
+    MessageLabel.Size = UDim2.new(1, -20, 0, 35)
+    MessageLabel.Position = UDim2.new(0, 10, 0, 40)
+    MessageLabel.BackgroundTransparency = 1
+    MessageLabel.TextColor3 = Color3.fromRGB(220, 220, 240)
+    MessageLabel.Text = message
+    MessageLabel.TextSize = 14
+    MessageLabel.Font = Enum.Font.Gotham
+    MessageLabel.TextXAlignment = Enum.TextXAlignment.Left
+    MessageLabel.TextWrapped = true
+    
+    local tweenIn = TweenService:Create(NotificationFrame, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Position = UDim2.new(1, -310, 0.1, 0)
+    })
+    tweenIn:Play()
+    
+    task.wait(3)
+    
+    local tweenOut = TweenService:Create(NotificationFrame, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+        Position = UDim2.new(1, 10, 0.1, 0)
+    })
+    tweenOut:Play()
+    
+    tweenOut.Completed:Connect(function()
+        NotificationFrame:Destroy()
+    end)
+end
+
+local MainContainer = Instance.new("Frame")
+MainContainer.Name = "MainContainer"
+MainContainer.Parent = ScreenGui
+MainContainer.Size = UDim2.new(1, 0, 1, 0)
+MainContainer.BackgroundTransparency = 1
+MainContainer.ClipsDescendants = true
+
+local TargetTab = Instance.new("Frame")
+TargetTab.Name = "TargetTab"
+TargetTab.Parent = MainContainer
+TargetTab.Size = UDim2.new(0, 220, 0, 100)
+TargetTab.Position = UDim2.new(1, -240, 0, 20)
+TargetTab.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+TargetTab.BackgroundTransparency = 0
+TargetTab.BorderSizePixel = 0
+TargetTab.ZIndex = 100
+
+local TargetCorner = Instance.new("UICorner")
+TargetCorner.CornerRadius = UDim.new(0, 10)
+TargetCorner.Parent = TargetTab
+
+local TargetStroke = Instance.new("UIStroke")
+TargetStroke.Parent = TargetTab
+TargetStroke.Color = Color3.fromRGB(60, 60, 60)
+TargetStroke.Thickness = 2
+TargetStroke.Transparency = 0
+
+local PlayerImage = Instance.new("ImageLabel")
+PlayerImage.Parent = TargetTab
+PlayerImage.Size = UDim2.new(0, 45, 0, 45)
+PlayerImage.Position = UDim2.new(0, 10, 0.5, -22.5)
+PlayerImage.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+PlayerImage.BorderSizePixel = 0
+PlayerImage.ZIndex = 101
+
+local PlayerImageCorner = Instance.new("UICorner")
+PlayerImageCorner.CornerRadius = UDim.new(0, 6)
+PlayerImageCorner.Parent = PlayerImage
+
+local PlayerImageStroke = Instance.new("UIStroke")
+PlayerImageStroke.Parent = PlayerImage
+PlayerImageStroke.Color = Color3.fromRGB(80, 80, 80)
+PlayerImageStroke.Thickness = 1
+PlayerImageStroke.Transparency = 0
+
+local PlayerName = Instance.new("TextLabel")
+PlayerName.Parent = TargetTab
+PlayerName.Size = UDim2.new(0, 155, 0, 20)
+PlayerName.Position = UDim2.new(0, 65, 0, 10)
+PlayerName.BackgroundTransparency = 1
+PlayerName.TextColor3 = Color3.fromRGB(220, 220, 255)
+PlayerName.Text = "NO TARGET"
+PlayerName.TextSize = 14
+PlayerName.Font = Enum.Font.GothamBold
+PlayerName.TextXAlignment = Enum.TextXAlignment.Left
+PlayerName.ZIndex = 101
+
+local PlayerStatus = Instance.new("TextLabel")
+PlayerStatus.Parent = TargetTab
+PlayerStatus.Size = UDim2.new(0, 155, 0, 18)
+PlayerStatus.Position = UDim2.new(0, 65, 0, 30)
+PlayerStatus.BackgroundTransparency = 1
+PlayerStatus.TextColor3 = Color3.fromRGB(180, 200, 255)
+PlayerStatus.Text = "IDLE"
+PlayerStatus.TextSize = 12
+PlayerStatus.Font = Enum.Font.GothamBold
+PlayerStatus.TextXAlignment = Enum.TextXAlignment.Left
+PlayerStatus.ZIndex = 101
+
+local PlayerSpeed = Instance.new("TextLabel")
+PlayerSpeed.Parent = TargetTab
+PlayerSpeed.Size = UDim2.new(0, 155, 0, 16)
+PlayerSpeed.Position = UDim2.new(0, 65, 0, 48)
+PlayerSpeed.BackgroundTransparency = 1
+PlayerSpeed.TextColor3 = Color3.fromRGB(150, 180, 255)
+PlayerSpeed.Text = "0 studs/s"
+PlayerSpeed.TextSize = 10
+PlayerSpeed.Font = Enum.Font.Gotham
+PlayerSpeed.TextXAlignment = Enum.TextXAlignment.Left
+PlayerSpeed.ZIndex = 101
+
+local HealthBar = Instance.new("Frame")
+HealthBar.Parent = TargetTab
+HealthBar.Size = UDim2.new(0, 155, 0, 5)
+HealthBar.Position = UDim2.new(0, 65, 0, 68)
+HealthBar.BackgroundColor3 = Color3.fromRGB(35, 35, 45)
+HealthBar.BorderSizePixel = 0
+HealthBar.ZIndex = 101
+
+local HealthBarCorner = Instance.new("UICorner")
+HealthBarCorner.CornerRadius = UDim.new(1, 0)
+HealthBarCorner.Parent = HealthBar
+
+local HealthFill = Instance.new("Frame")
+HealthFill.Parent = HealthBar
+HealthFill.Size = UDim2.new(1, 0, 1, 0)
+HealthFill.BackgroundColor3 = Color3.fromRGB(0, 200, 100)
+HealthFill.BorderSizePixel = 0
+HealthFill.ZIndex = 102
+
+local HealthFillCorner = Instance.new("UICorner")
+HealthFillCorner.CornerRadius = UDim.new(1, 0)
+HealthFillCorner.Parent = HealthFill
+
+local PredictionLabel = Instance.new("TextLabel")
+PredictionLabel.Name = "PredictionLabel"
+PredictionLabel.Parent = TargetTab
+PredictionLabel.Size = UDim2.new(0, 155, 0, 16)
+PredictionLabel.Position = UDim2.new(0, 65, 0, 76)
+PredictionLabel.BackgroundTransparency = 1
+PredictionLabel.TextColor3 = Settings.AutoPrediction.Enabled and Color3.fromRGB(0, 255, 150) or Color3.fromRGB(255, 180, 60)
+PredictionLabel.Text = "PRED: " .. string.format("%.3f", Settings.Prediction)
+PredictionLabel.TextSize = 10
+PredictionLabel.Font = Enum.Font.GothamBold
+PredictionLabel.TextXAlignment = Enum.TextXAlignment.Left
+PredictionLabel.ZIndex = 101
+
+local OffsetLabel = Instance.new("TextLabel")
+OffsetLabel.Name = "OffsetLabel"
+OffsetLabel.Parent = TargetTab
+OffsetLabel.Size = UDim2.new(0, 155, 0, 16)
+OffsetLabel.Position = UDim2.new(0, 65, 0, 90)
+OffsetLabel.BackgroundTransparency = 1
+OffsetLabel.TextColor3 = Color3.fromRGB(170, 190, 240)
+OffsetLabel.Text = "X: " .. string.format("%.2f", Settings.Offsets.X) .. " | Y: " .. string.format("%.2f", Settings.Offsets.Y)
+OffsetLabel.TextSize = 9
+OffsetLabel.Font = Enum.Font.GothamBold
+OffsetLabel.TextXAlignment = Enum.TextXAlignment.Left
+OffsetLabel.ZIndex = 101
+
+local AutoPredIndicator = Instance.new("Frame")
+AutoPredIndicator.Parent = TargetTab
+AutoPredIndicator.Size = UDim2.new(0, 6, 0, 6)
+AutoPredIndicator.Position = UDim2.new(0, 55, 0, 80)
+AutoPredIndicator.BackgroundColor3 = Settings.AutoPrediction.Enabled and Color3.fromRGB(0, 255, 150) or Color3.fromRGB(80, 80, 80)
+AutoPredIndicator.BorderSizePixel = 0
+AutoPredIndicator.ZIndex = 102
+
+local AutoPredCorner = Instance.new("UICorner")
+AutoPredCorner.CornerRadius = UDim.new(1, 0)
+AutoPredCorner.Parent = AutoPredIndicator
+
+TargetTab.Visible = false
+
+local ToggleButton = Instance.new("ImageButton")
+ToggleButton.Name = "ToggleButton"
+ToggleButton.Parent = MainContainer
+ToggleButton.Size = UDim2.new(0, 60, 0, 60)
+ToggleButton.Position = UDim2.new(0, 15, 0.5, -30)
+ToggleButton.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+ToggleButton.BorderSizePixel = 0
+ToggleButton.ZIndex = 100
+ToggleButton.AutoButtonColor = false
+
+local ToggleCorner = Instance.new("UICorner")
+ToggleCorner.CornerRadius = UDim.new(0, 15)
+ToggleCorner.Parent = ToggleButton
+
+local ToggleStroke = Instance.new("UIStroke")
+ToggleStroke.Parent = ToggleButton
+ToggleStroke.Color = Color3.fromRGB(60, 60, 60)
+ToggleStroke.Thickness = 2
+ToggleStroke.Transparency = 0
+
+local ToggleIcon = Instance.new("TextLabel")
+ToggleIcon.Parent = ToggleButton
+ToggleIcon.Size = UDim2.new(1, 0, 1, 0)
+ToggleIcon.BackgroundTransparency = 1
+ToggleIcon.Text = "🐱"
+ToggleIcon.TextColor3 = Color3.fromRGB(220, 220, 220)
+ToggleIcon.TextSize = 30
+ToggleIcon.Font = Enum.Font.GothamBlack
+ToggleIcon.ZIndex = 101
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.Parent = MainContainer
+MainFrame.Size = UDim2.new(0, 400, 0, 450)
+MainFrame.Position = UDim2.new(-0.4, 0, 0.5, -225)
+MainFrame.BackgroundColor3 = Color3.fromRGB(15, 15, 20)
+MainFrame.BackgroundTransparency = 0
+MainFrame.BorderSizePixel = 0
+MainFrame.Visible = false
+MainFrame.ZIndex = 99
+
+local FrameCorner = Instance.new("UICorner")
+FrameCorner.CornerRadius = UDim.new(0, 20)
+FrameCorner.Parent = MainFrame
+
+local FrameStroke = Instance.new("UIStroke")
+FrameStroke.Parent = MainFrame
+FrameStroke.Color = Color3.fromRGB(60, 60, 60)
+FrameStroke.Thickness = 2
+FrameStroke.Transparency = 0
+
+local TitleBar = Instance.new("Frame")
+TitleBar.Parent = MainFrame
+TitleBar.Size = UDim2.new(1, 0, 0, 60)
+TitleBar.Position = UDim2.new(0, 0, 0, 0)
+TitleBar.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+TitleBar.BorderSizePixel = 0
+TitleBar.ZIndex = 100
+
+local TitleCorner = Instance.new("UICorner")
+TitleCorner.CornerRadius = UDim.new(0, 20, 0, 0)
+TitleCorner.Parent = TitleBar
+
+local TitleStroke = Instance.new("UIStroke")
+TitleStroke.Parent = TitleBar
+TitleStroke.Color = Color3.fromRGB(60, 60, 60)
+TitleStroke.Thickness = 2
+TitleStroke.Transparency = 0
+
+local Title = Instance.new("TextLabel")
+Title.Parent = TitleBar
+Title.Size = UDim2.new(1, 0, 0.6, 0)
+Title.Position = UDim2.new(0, 0, 0.1, 0)
+Title.BackgroundTransparency = 1
+Title.TextColor3 = Color3.fromRGB(220, 220, 220)
+Title.Text = "MEOWGUY"
+Title.TextSize = 26
+Title.Font = Enum.Font.GothamBlack
+Title.ZIndex = 101
+
+local Subtitle = Instance.new("TextLabel")
+Subtitle.Parent = TitleBar
+Subtitle.Size = UDim2.new(1, 0, 0, 20)
+Subtitle.Position = UDim2.new(0, 0, 0.7, 0)
+Subtitle.BackgroundTransparency = 1
+Subtitle.TextColor3 = Color3.fromRGB(120, 180, 255)
+Subtitle.Text = "SILENT AIM"
+Subtitle.TextSize = 12
+Subtitle.Font = Enum.Font.GothamBold
+Subtitle.ZIndex = 101
+
+local TabButtonsFrame = Instance.new("Frame")
+TabButtonsFrame.Parent = MainFrame
+TabButtonsFrame.Size = UDim2.new(1, -30, 0, 35)
+TabButtonsFrame.Position = UDim2.new(0, 15, 0, 70)
+TabButtonsFrame.BackgroundTransparency = 1
+TabButtonsFrame.ZIndex = 100
+
+local TabButtonsLayout = Instance.new("UIListLayout")
+TabButtonsLayout.Parent = TabButtonsFrame
+TabButtonsLayout.FillDirection = Enum.FillDirection.Horizontal
+TabButtonsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+TabButtonsLayout.Padding = UDim.new(0, 8)
+
+local AimbotTabButton = Instance.new("TextButton")
+AimbotTabButton.Parent = TabButtonsFrame
+AimbotTabButton.Size = UDim2.new(0, 85, 1, 0)
+AimbotTabButton.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+AimbotTabButton.TextColor3 = Color3.fromRGB(220, 220, 255)
+AimbotTabButton.Text = "AIMBOT"
+AimbotTabButton.TextSize = 12
+AimbotTabButton.Font = Enum.Font.GothamBold
+AimbotTabButton.ZIndex = 101
+
+local AimbotTabCorner = Instance.new("UICorner")
+AimbotTabCorner.CornerRadius = UDim.new(0, 8)
+AimbotTabCorner.Parent = AimbotTabButton
+
+local AimbotTabStroke = Instance.new("UIStroke")
+AimbotTabStroke.Parent = AimbotTabButton
+AimbotTabStroke.Color = Color3.fromRGB(80, 80, 80)
+AimbotTabStroke.Thickness = 2
+
+local TriggerTabButton = Instance.new("TextButton")
+TriggerTabButton.Parent = TabButtonsFrame
+TriggerTabButton.Size = UDim2.new(0, 85, 1, 0)
+TriggerTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+TriggerTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+TriggerTabButton.Text = "TRIGGER"
+TriggerTabButton.TextSize = 12
+TriggerTabButton.Font = Enum.Font.GothamBold
+TriggerTabButton.ZIndex = 101
+
+local TriggerTabCorner = Instance.new("UICorner")
+TriggerTabCorner.CornerRadius = UDim.new(0, 8)
+TriggerTabCorner.Parent = TriggerTabButton
+
+local TriggerTabStroke = Instance.new("UIStroke")
+TriggerTabStroke.Parent = TriggerTabButton
+TriggerTabStroke.Color = Color3.fromRGB(60, 60, 80)
+TriggerTabStroke.Thickness = 1
+
+local PredictionTabButton = Instance.new("TextButton")
+PredictionTabButton.Parent = TabButtonsFrame
+PredictionTabButton.Size = UDim2.new(0, 90, 1, 0)
+PredictionTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+PredictionTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+PredictionTabButton.Text = "PREDICT"
+PredictionTabButton.TextSize = 12
+PredictionTabButton.Font = Enum.Font.GothamBold
+PredictionTabButton.ZIndex = 101
+
+local PredictionTabCorner = Instance.new("UICorner")
+PredictionTabCorner.CornerRadius = UDim.new(0, 8)
+PredictionTabCorner.Parent = PredictionTabButton
+
+local PredictionTabStroke = Instance.new("UIStroke")
+PredictionTabStroke.Parent = PredictionTabButton
+PredictionTabStroke.Color = Color3.fromRGB(60, 60, 80)
+PredictionTabStroke.Thickness = 1
+
+local FFlagsTabButton = Instance.new("TextButton")
+FFlagsTabButton.Parent = TabButtonsFrame
+FFlagsTabButton.Size = UDim2.new(0, 70, 1, 0)
+FFlagsTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+FFlagsTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+FFlagsTabButton.Text = "FFLAGS"
+FFlagsTabButton.TextSize = 12
+FFlagsTabButton.Font = Enum.Font.GothamBold
+FFlagsTabButton.ZIndex = 101
+
+local FFlagsTabCorner = Instance.new("UICorner")
+FFlagsTabCorner.CornerRadius = UDim.new(0, 8)
+FFlagsTabCorner.Parent = FFlagsTabButton
+
+local FFlagsTabStroke = Instance.new("UIStroke")
+FFlagsTabStroke.Parent = FFlagsTabButton
+FFlagsTabStroke.Color = Color3.fromRGB(60, 60, 80)
+FFlagsTabStroke.Thickness = 1
+
+local AimbotScrollingFrame = Instance.new("ScrollingFrame")
+AimbotScrollingFrame.Name = "AimbotScrollingFrame"
+AimbotScrollingFrame.Parent = MainFrame
+AimbotScrollingFrame.Size = UDim2.new(1, -30, 1, -120)
+AimbotScrollingFrame.Position = UDim2.new(0, 15, 0, 115)
+AimbotScrollingFrame.BackgroundTransparency = 1
+AimbotScrollingFrame.BorderSizePixel = 0
+AimbotScrollingFrame.ScrollBarThickness = 4
+AimbotScrollingFrame.ScrollBarImageColor3 = Color3.fromRGB(80, 80, 80)
+AimbotScrollingFrame.ZIndex = 99
+AimbotScrollingFrame.Visible = true
+
+local TriggerScrollingFrame = Instance.new("ScrollingFrame")
+TriggerScrollingFrame.Name = "TriggerScrollingFrame"
+TriggerScrollingFrame.Parent = MainFrame
+TriggerScrollingFrame.Size = UDim2.new(1, -30, 1, -120)
+TriggerScrollingFrame.Position = UDim2.new(0, 15, 0, 115)
+TriggerScrollingFrame.BackgroundTransparency = 1
+TriggerScrollingFrame.BorderSizePixel = 0
+TriggerScrollingFrame.ScrollBarThickness = 4
+TriggerScrollingFrame.ScrollBarImageColor3 = Color3.fromRGB(0, 150, 255)
+TriggerScrollingFrame.ZIndex = 99
+TriggerScrollingFrame.Visible = false
+
+local PredictionScrollingFrame = Instance.new("ScrollingFrame")
+PredictionScrollingFrame.Name = "PredictionScrollingFrame"
+PredictionScrollingFrame.Parent = MainFrame
+PredictionScrollingFrame.Size = UDim2.new(1, -30, 1, -120)
+PredictionScrollingFrame.Position = UDim2.new(0, 15, 0, 115)
+PredictionScrollingFrame.BackgroundTransparency = 1
+PredictionScrollingFrame.BorderSizePixel = 0
+PredictionScrollingFrame.ScrollBarThickness = 4
+PredictionScrollingFrame.ScrollBarImageColor3 = Color3.fromRGB(0, 255, 150)
+PredictionScrollingFrame.ZIndex = 99
+PredictionScrollingFrame.Visible = false
+
+local FFlagsScrollingFrame = Instance.new("ScrollingFrame")
+FFlagsScrollingFrame.Name = "FFlagsScrollingFrame"
+FFlagsScrollingFrame.Parent = MainFrame
+FFlagsScrollingFrame.Size = UDim2.new(1, -30, 1, -120)
+FFlagsScrollingFrame.Position = UDim2.new(0, 15, 0, 115)
+FFlagsScrollingFrame.BackgroundTransparency = 1
+FFlagsScrollingFrame.BorderSizePixel = 0
+FFlagsScrollingFrame.ScrollBarThickness = 4
+FFlagsScrollingFrame.ScrollBarImageColor3 = Color3.fromRGB(200, 200, 200)
+FFlagsScrollingFrame.ZIndex = 99
+FFlagsScrollingFrame.Visible = false
+
+local UIPaddingAimbot = Instance.new("UIPadding")
+UIPaddingAimbot.Parent = AimbotScrollingFrame
+UIPaddingAimbot.PaddingTop = UDim.new(0, 10)
+
+local UIPaddingTrigger = Instance.new("UIPadding")
+UIPaddingTrigger.Parent = TriggerScrollingFrame
+UIPaddingTrigger.PaddingTop = UDim.new(0, 10)
+
+local UIPaddingPrediction = Instance.new("UIPadding")
+UIPaddingPrediction.Parent = PredictionScrollingFrame
+UIPaddingPrediction.PaddingTop = UDim.new(0, 10)
+
+local UIPaddingFFlags = Instance.new("UIPadding")
+UIPaddingFFlags.Parent = FFlagsScrollingFrame
+UIPaddingFFlags.PaddingTop = UDim.new(0, 10)
+
+local UIListLayoutAimbot = Instance.new("UIListLayout")
+UIListLayoutAimbot.Parent = AimbotScrollingFrame
+UIListLayoutAimbot.Padding = UDim.new(0, 12)
+UIListLayoutAimbot.SortOrder = Enum.SortOrder.LayoutOrder
+
+local UIListLayoutTrigger = Instance.new("UIListLayout")
+UIListLayoutTrigger.Parent = TriggerScrollingFrame
+UIListLayoutTrigger.Padding = UDim.new(0, 12)
+UIListLayoutTrigger.SortOrder = Enum.SortOrder.LayoutOrder
+
+local UIListLayoutPrediction = Instance.new("UIListLayout")
+UIListLayoutPrediction.Parent = PredictionScrollingFrame
+UIListLayoutPrediction.Padding = UDim.new(0, 12)
+UIListLayoutPrediction.SortOrder = Enum.SortOrder.LayoutOrder
+
+local UIListLayoutFFlags = Instance.new("UIListLayout")
+UIListLayoutFFlags.Parent = FFlagsScrollingFrame
+UIListLayoutFFlags.Padding = UDim.new(0, 12)
+UIListLayoutFFlags.SortOrder = Enum.SortOrder.LayoutOrder
+
+local function createEnhancedSlider(name, min, max, default, decimalPlaces, callback, parent)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, 0, 0, 60)
+    container.BackgroundTransparency = 1
+    container.LayoutOrder = #parent:GetChildren()
+    
+    local label = Instance.new("TextLabel")
+    label.Parent = container
+    label.Size = UDim2.new(1, 0, 0, 20)
+    label.Position = UDim2.new(0, 0, 0, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(220, 220, 255)
+    label.Text = name
+    label.TextSize = 14
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    
+    local sliderFrame = Instance.new("Frame")
+    sliderFrame.Parent = container
+    sliderFrame.Size = UDim2.new(0.65, 0, 0, 30)
+    sliderFrame.Position = UDim2.new(0, 0, 0, 25)
+    sliderFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 35)
+    sliderFrame.BorderSizePixel = 0
+    sliderFrame.ZIndex = 99
+    
+    local sliderCorner = Instance.new("UICorner")
+    sliderCorner.Parent = sliderFrame
+    sliderCorner.CornerRadius = UDim.new(0, 8)
+    
+    local sliderStroke = Instance.new("UIStroke")
+    sliderStroke.Parent = sliderFrame
+    sliderStroke.Color = Color3.fromRGB(60, 60, 60)
+    sliderStroke.Thickness = 2
+    sliderStroke.Transparency = 0
+    
+    local fill = Instance.new("Frame")
+    fill.Parent = sliderFrame
+    fill.Size = UDim2.new((default - min) / (max - min), 0, 1, 0)
+    fill.BackgroundColor3 = Color3.fromRGB(80, 80, 80)
+    fill.BorderSizePixel = 0
+    fill.ZIndex = 100
+    
+    local fillCorner = Instance.new("UICorner")
+    fillCorner.Parent = fill
+    fillCorner.CornerRadius = UDim.new(0, 8)
+    
+    local valueLabel = Instance.new("TextLabel")
+    valueLabel.Parent = sliderFrame
+    valueLabel.Size = UDim2.new(1, 0, 1, 0)
+    valueLabel.BackgroundTransparency = 1
+    valueLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    valueLabel.Text = string.format("%."..decimalPlaces.."f", default)
+    valueLabel.TextSize = 12
+    valueLabel.Font = Enum.Font.GothamBold
+    valueLabel.ZIndex = 101
+    
+    local textBoxFrame = Instance.new("Frame")
+    textBoxFrame.Parent = container
+    textBoxFrame.Size = UDim2.new(0.3, -5, 0, 30)
+    textBoxFrame.Position = UDim2.new(0.65, 5, 0, 25)
+    textBoxFrame.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    textBoxFrame.BorderSizePixel = 0
+    textBoxFrame.ZIndex = 99
+    
+    local textBoxCorner = Instance.new("UICorner")
+    textBoxCorner.Parent = textBoxFrame
+    textBoxCorner.CornerRadius = UDim.new(0, 6)
+    
+    local textBoxStroke = Instance.new("UIStroke")
+    textBoxStroke.Parent = textBoxFrame
+    textBoxStroke.Color = Color3.fromRGB(60, 60, 60)
+    textBoxStroke.Thickness = 2
+    
+    local textBox = Instance.new("TextBox")
+    textBox.Parent = textBoxFrame
+    textBox.Size = UDim2.new(1, -8, 1, 0)
+    textBox.Position = UDim2.new(0, 4, 0, 0)
+    textBox.BackgroundTransparency = 1
+    textBox.TextColor3 = Color3.fromRGB(220, 220, 255)
+    textBox.PlaceholderColor3 = Color3.fromRGB(100, 100, 120)
+    textBox.PlaceholderText = "Value..."
+    textBox.Text = string.format("%."..decimalPlaces.."f", default)
+    textBox.TextSize = 12
+    textBox.Font = Enum.Font.GothamBold
+    textBox.TextXAlignment = Enum.TextXAlignment.Center
+    textBox.ClearTextOnFocus = false
+    textBox.ZIndex = 100
+    
+    local function updateValueFromText()
+        local text = textBox.Text
+        if text == "" then return end
+        
+        local num = tonumber(text)
+        if num then
+            num = math.clamp(num, min, max)
+            local value = math.floor(num * (10 ^ decimalPlaces)) / (10 ^ decimalPlaces)
+            
+            fill.Size = UDim2.new((value - min) / (max - min), 0, 1, 0)
+            valueLabel.Text = string.format("%."..decimalPlaces.."f", value)
+            textBox.Text = string.format("%."..decimalPlaces.."f", value)
+            callback(value)
+        else
+            local currentValue = tonumber(valueLabel.Text) or default
+            textBox.Text = string.format("%."..decimalPlaces.."f", currentValue)
+        end
+    end
+    
+    textBox.FocusLost:Connect(function(enterPressed)
+        if enterPressed then
+            updateValueFromText()
+        end
+    end)
+    
+    local function updateSlider(value)
+        value = math.clamp(value, min, max)
+        value = math.floor(value * (10 ^ decimalPlaces)) / (10 ^ decimalPlaces)
+        
+        fill.Size = UDim2.new((value - min) / (max - min), 0, 1, 0)
+        valueLabel.Text = string.format("%."..decimalPlaces.."f", value)
+        textBox.Text = string.format("%."..decimalPlaces.."f", value)
+        callback(value)
+    end
+    
+    local isDragging = false
+    
+    sliderFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            isDragging = true
+            local relativeX = (input.Position.X - sliderFrame.AbsolutePosition.X) / sliderFrame.AbsoluteSize.X
+            local value = math.clamp(min + (max - min) * relativeX, min, max)
+            updateSlider(value)
+        end
+    end)
+    
+    sliderFrame.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            isDragging = false
+        end
+    end)
+    
+    UserInputService.InputChanged:Connect(function(input)
+        if isDragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local relativeX = (input.Position.X - sliderFrame.AbsolutePosition.X) / sliderFrame.AbsoluteSize.X
+            local value = math.clamp(min + (max - min) * relativeX, min, max)
+            updateSlider(value)
+        end
+    end)
+    
+    container.Parent = parent
+    return {container = container, update = updateSlider}
+end
+
+local function createToggle(name, default, callback, parent)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, 0, 0, 40)
+    container.BackgroundTransparency = 1
+    container.LayoutOrder = #parent:GetChildren()
+    
+    local label = Instance.new("TextLabel")
+    label.Parent = container
+    label.Size = UDim2.new(0.7, 0, 1, 0)
+    label.Position = UDim2.new(0, 0, 0, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(220, 220, 255)
+    label.Text = name
+    label.TextSize = 14
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    
+    local toggleFrame = Instance.new("Frame")
+    toggleFrame.Parent = container
+    toggleFrame.Size = UDim2.new(0, 50, 0, 24)
+    toggleFrame.Position = UDim2.new(1, -50, 0.5, -12)
+    toggleFrame.BackgroundColor3 = default and Color3.fromRGB(40, 40, 40) or Color3.fromRGB(30, 30, 40)
+    toggleFrame.BorderSizePixel = 0
+    toggleFrame.ZIndex = 99
+    
+    local toggleStroke = Instance.new("UIStroke")
+    toggleStroke.Parent = toggleFrame
+    toggleStroke.Color = Color3.fromRGB(60, 60, 60)
+    toggleStroke.Thickness = 2
+    toggleStroke.Transparency = 0
+    
+    local toggleCorner = Instance.new("UICorner")
+    toggleCorner.Parent = toggleFrame
+    toggleCorner.CornerRadius = UDim.new(1, 0)
+    
+    local toggleCircle = Instance.new("Frame")
+    toggleCircle.Parent = toggleFrame
+    toggleCircle.Size = UDim2.new(0, 20, 0, 20)
+    toggleCircle.Position = default and UDim2.new(1, -22, 0.5, -10) or UDim2.new(0, 2, 0.5, -10)
+    toggleCircle.BackgroundColor3 = Color3.fromRGB(220, 220, 220)
+    toggleCircle.BorderSizePixel = 0
+    toggleCircle.ZIndex = 100
+    
+    local circleCorner = Instance.new("UICorner")
+    circleCorner.Parent = toggleCircle
+    circleCorner.CornerRadius = UDim.new(1, 0)
+    
+    toggleFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            default = not default
+            callback(default)
+            
+            local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            local tween = TweenService:Create(toggleCircle, tweenInfo, {
+                Position = default and UDim2.new(1, -22, 0.5, -10) or UDim2.new(0, 2, 0.5, -10)
+            })
+            
+            toggleFrame.BackgroundColor3 = default and Color3.fromRGB(60, 60, 60) or Color3.fromRGB(30, 30, 40)
+            tween:Play()
+            
+            showNotification(name, default and "ON" or "OFF", Color3.fromRGB(200, 200, 200))
+        end
+    end)
+    
+    container.Parent = parent
+    return container
+end
+
+local function createTriggerToggle(name, default, callback, parent)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, 0, 0, 40)
+    container.BackgroundTransparency = 1
+    container.LayoutOrder = #parent:GetChildren()
+    
+    local label = Instance.new("TextLabel")
+    label.Parent = container
+    label.Size = UDim2.new(0.7, 0, 1, 0)
+    label.Position = UDim2.new(0, 0, 0, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(150, 200, 255)
+    label.Text = name
+    label.TextSize = 14
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    
+    local toggleFrame = Instance.new("Frame")
+    toggleFrame.Parent = container
+    toggleFrame.Size = UDim2.new(0, 50, 0, 24)
+    toggleFrame.Position = UDim2.new(1, -50, 0.5, -12)
+    toggleFrame.BackgroundColor3 = default and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(30, 30, 40)
+    toggleFrame.BorderSizePixel = 0
+    toggleFrame.ZIndex = 99
+    
+    local toggleStroke = Instance.new("UIStroke")
+    toggleStroke.Parent = toggleFrame
+    toggleStroke.Color = Color3.fromRGB(0, 150, 255)
+    toggleStroke.Thickness = 2
+    toggleStroke.Transparency = 0.2
+    
+    local toggleCorner = Instance.new("UICorner")
+    toggleCorner.Parent = toggleFrame
+    toggleCorner.CornerRadius = UDim.new(1, 0)
+    
+    local toggleCircle = Instance.new("Frame")
+    toggleCircle.Parent = toggleFrame
+    toggleCircle.Size = UDim2.new(0, 20, 0, 20)
+    toggleCircle.Position = default and UDim2.new(1, -22, 0.5, -10) or UDim2.new(0, 2, 0.5, -10)
+    toggleCircle.BackgroundColor3 = Color3.fromRGB(220, 220, 220)
+    toggleCircle.BorderSizePixel = 0
+    toggleCircle.ZIndex = 100
+    
+    local circleCorner = Instance.new("UICorner")
+    circleCorner.Parent = toggleCircle
+    circleCorner.CornerRadius = UDim.new(1, 0)
+    
+    toggleFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            default = not default
+            callback(default)
+            
+            local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            local tween = TweenService:Create(toggleCircle, tweenInfo, {
+                Position = default and UDim2.new(1, -22, 0.5, -10) or UDim2.new(0, 2, 0.5, -10)
+            })
+            
+            toggleFrame.BackgroundColor3 = default and Color3.fromRGB(0, 150, 255) or Color3.fromRGB(30, 30, 40)
+            tween:Play()
+        end
+    end)
+    
+    container.Parent = parent
+    return container
+end
+
+local function createPredictionToggle(name, default, callback, parent)
+    local container = Instance.new("Frame")
+    container.Size = UDim2.new(1, 0, 0, 40)
+    container.BackgroundTransparency = 1
+    container.LayoutOrder = #parent:GetChildren()
+    
+    local label = Instance.new("TextLabel")
+    label.Parent = container
+    label.Size = UDim2.new(0.7, 0, 1, 0)
+    label.Position = UDim2.new(0, 0, 0, 0)
+    label.BackgroundTransparency = 1
+    label.TextColor3 = Color3.fromRGB(100, 255, 150)
+    label.Text = name
+    label.TextSize = 14
+    label.Font = Enum.Font.GothamBold
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    
+    local toggleFrame = Instance.new("Frame")
+    toggleFrame.Parent = container
+    toggleFrame.Size = UDim2.new(0, 50, 0, 24)
+    toggleFrame.Position = UDim2.new(1, -50, 0.5, -12)
+    toggleFrame.BackgroundColor3 = default and Color3.fromRGB(0, 255, 150) or Color3.fromRGB(30, 30, 40)
+    toggleFrame.BorderSizePixel = 0
+    toggleFrame.ZIndex = 99
+    
+    local toggleStroke = Instance.new("UIStroke")
+    toggleStroke.Parent = toggleFrame
+    toggleStroke.Color = Color3.fromRGB(0, 255, 150)
+    toggleStroke.Thickness = 2
+    toggleStroke.Transparency = 0.2
+    
+    local toggleCorner = Instance.new("UICorner")
+    toggleCorner.Parent = toggleFrame
+    toggleCorner.CornerRadius = UDim.new(1, 0)
+    
+    local toggleCircle = Instance.new("Frame")
+    toggleCircle.Parent = toggleFrame
+    toggleCircle.Size = UDim2.new(0, 20, 0, 20)
+    toggleCircle.Position = default and UDim2.new(1, -22, 0.5, -10) or UDim2.new(0, 2, 0.5, -10)
+    toggleCircle.BackgroundColor3 = Color3.fromRGB(220, 220, 220)
+    toggleCircle.BorderSizePixel = 0
+    toggleCircle.ZIndex = 100
+    
+    local circleCorner = Instance.new("UICorner")
+    circleCorner.Parent = toggleCircle
+    circleCorner.CornerRadius = UDim.new(1, 0)
+    
+    toggleFrame.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            default = not default
+            callback(default)
+            
+            local tweenInfo = TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+            local tween = TweenService:Create(toggleCircle, tweenInfo, {
+                Position = default and UDim2.new(1, -22, 0.5, -10) or UDim2.new(0, 2, 0.5, -10)
+            })
+            
+            toggleFrame.BackgroundColor3 = default and Color3.fromRGB(0, 255, 150) or Color3.fromRGB(30, 30, 40)
+            tween:Play()
+        end
+    end)
+    
+    container.Parent = parent
+    return container
+end
+
+local predictionSlider = createEnhancedSlider("PREDICTION", 0.01, 0.3, Settings.Prediction, 8, function(value)
+    Settings.Prediction = value
+    PredictionLabel.Text = "PRED: " .. string.format("%.3f", value)
+end, AimbotScrollingFrame)
+
+local fovSizeSlider = createEnhancedSlider("FOV SIZE", 50, 500, Settings.FOV.Size, 0, function(value)
+    Settings.FOV.Size = value
+end, AimbotScrollingFrame)
+
+local fovTransparencySlider = createEnhancedSlider("FOV TRANS", 0, 1, Settings.FOV.Transparency, 3, function(value)
+    Settings.FOV.Transparency = value
+    for i = 1, #IcosahedronLines do
+        if IcosahedronLines[i] then
+            IcosahedronLines[i].Transparency = value * 0.8
+        end
+    end
+    for i = 1, 12 do
+        if IcosahedronVertices[i] then
+            IcosahedronVertices[i].Transparency = value * 0.9
+        end
+    end
+end, AimbotScrollingFrame)
+
+local rotationSpeedSlider = createEnhancedSlider("ROT SPEED", 0.1, 5, Settings.FOV.RotationSpeed, 3, function(value)
+    Settings.FOV.RotationSpeed = value
+end, AimbotScrollingFrame)
+
+local xOffsetSlider = createEnhancedSlider("X OFFSET", -1, 1, Settings.Offsets.X, 8, function(value)
+    Settings.Offsets.X = value
+    OffsetLabel.Text = "X: " .. string.format("%.2f", value) .. " | Y: " .. string.format("%.2f", Settings.Offsets.Y)
+end, AimbotScrollingFrame)
+
+local yOffsetSlider = createEnhancedSlider("Y OFFSET", -1, 1, Settings.Offsets.Y, 8, function(value)
+    Settings.Offsets.Y = value
+    OffsetLabel.Text = "X: " .. string.format("%.2f", Settings.Offsets.X) .. " | Y: " .. string.format("%.2f", value)
+end, AimbotScrollingFrame)
+
+local jumpOffsetSlider = createEnhancedSlider("JUMP OFFSET", -1, 1, Settings.Offsets.JumpOffset, 8, function(value)
+    Settings.Offsets.JumpOffset = value
+end, AimbotScrollingFrame)
+
+createToggle("SILENT AIM", Settings.SilentAimEnabled, function(value)
+    Settings.SilentAimEnabled = value
+end, AimbotScrollingFrame)
+
+createToggle("AUTO AIR", Settings.Enabled, function(value)
+    Settings.Enabled = value
+end, AimbotScrollingFrame)
+
+createToggle("SHOW FOV", Settings.FOV.ShowFOV, function(value)
+    Settings.FOV.ShowFOV = value
+    for i = 1, #IcosahedronLines do
+        if IcosahedronLines[i] then
+            IcosahedronLines[i].Visible = value
+        end
+    end
+    for i = 1, 12 do
+        if IcosahedronVertices[i] then
+            IcosahedronVertices[i].Visible = value
+        end
+    end
+    for i = 1, 8 do
+        if IcosahedronGlow[i] then
+            IcosahedronGlow[i].Visible = value and Settings.FOV.GlowEffect
+        end
+    end
+end, AimbotScrollingFrame)
+
+createToggle("GLOW EFFECT", Settings.FOV.GlowEffect, function(value)
+    Settings.FOV.GlowEffect = value
+    for i = 1, 8 do
+        if IcosahedronGlow[i] then
+            IcosahedronGlow[i].Visible = value and Settings.FOV.ShowFOV
+        end
+    end
+end, AimbotScrollingFrame)
+
+createToggle("FOLLOW TARGET", Settings.FOV.FollowTarget, function(value)
+    Settings.FOV.FollowTarget = value
+    if value then
+        Settings.FOV.FollowMouse = false
+    end
+end, AimbotScrollingFrame)
+
+createToggle("FOLLOW MOUSE", Settings.FOV.FollowMouse, function(value)
+    Settings.FOV.FollowMouse = value
+    if value then
+        Settings.FOV.FollowTarget = false
+    end
+end, AimbotScrollingFrame)
+
+local triggerDelaySlider = createEnhancedSlider("DELAY", 0.01, 0.5, Settings.TriggerBot.Delay, 8, function(value)
+    Settings.TriggerBot.Delay = value
+end, TriggerScrollingFrame)
+
+local triggerPredictionSlider = createEnhancedSlider("PREDICTION", 0, 0.3, Settings.TriggerBot.Prediction, 8, function(value)
+    Settings.TriggerBot.Prediction = value
+end, TriggerScrollingFrame)
+
+createTriggerToggle("TRIGGERBOT", Settings.TriggerBot.Enabled, function(value)
+    Settings.TriggerBot.Enabled = value
+    if value then
+        showNotification("TRIGGERBOT", "PRESS "..Settings.TriggerBot.Keybind.." TO TOGGLE", Color3.fromRGB(0, 150, 255))
+    end
+end, TriggerScrollingFrame)
+
+createTriggerToggle("KNIFE CHECK", Settings.TriggerBot.Checks.KnifeCheck, function(value)
+    Settings.TriggerBot.Checks.KnifeCheck = value
+end, TriggerScrollingFrame)
+
+createTriggerToggle("FORCEFIELD CHECK", Settings.TriggerBot.Checks.ForcefieldCheck, function(value)
+    Settings.TriggerBot.Checks.ForcefieldCheck = value
+end, TriggerScrollingFrame)
+
+createTriggerToggle("KNOCKED CHECK", Settings.TriggerBot.Checks.KnockedCheck, function(value)
+    Settings.TriggerBot.Checks.KnockedCheck = value
+end, TriggerScrollingFrame)
+
+createTriggerToggle("AMMO CHECK", Settings.TriggerBot.Checks.AmmoCheck, function(value)
+    Settings.TriggerBot.Checks.AmmoCheck = value
+end, TriggerScrollingFrame)
+
+local autoPredictionToggle = createPredictionToggle("AUTO PRED", Settings.AutoPrediction.Enabled, function(value)
+    Settings.AutoPrediction.Enabled = value
+    AutoPredIndicator.BackgroundColor3 = value and Color3.fromRGB(0, 255, 150) or Color3.fromRGB(80, 80, 80)
+    PredictionLabel.TextColor3 = value and Color3.fromRGB(0, 255, 150) or Color3.fromRGB(255, 180, 60)
+    if value then
+        showNotification("AUTO PRED", "ENABLED", Color3.fromRGB(0, 255, 150))
+    end
+end, PredictionScrollingFrame)
+
+local minPredictionSlider = createEnhancedSlider("MIN PRED", 0.01, 0.2, Settings.AutoPrediction.MinPrediction, 8, function(value)
+    Settings.AutoPrediction.MinPrediction = value
+end, PredictionScrollingFrame)
+
+local maxPredictionSlider = createEnhancedSlider("MAX PRED", 0.1, 0.5, Settings.AutoPrediction.MaxPrediction, 8, function(value)
+    Settings.AutoPrediction.MaxPrediction = value
+end, PredictionScrollingFrame)
+
+local basePredictionSlider = createEnhancedSlider("BASE PRED", 0.05, 0.25, Settings.AutoPrediction.BasePrediction, 8, function(value)
+    Settings.AutoPrediction.BasePrediction = value
+end, PredictionScrollingFrame)
+
+local distanceMultiplierSlider = createEnhancedSlider("DIST MULT", 0, 0.01, Settings.AutoPrediction.DistanceMultiplier, 8, function(value)
+    Settings.AutoPrediction.DistanceMultiplier = value
+end, PredictionScrollingFrame)
+
+local speedMultiplierSlider = createEnhancedSlider("SPEED MULT", 0, 0.01, Settings.AutoPrediction.SpeedMultiplier, 8, function(value)
+    Settings.AutoPrediction.SpeedMultiplier = value
+end, PredictionScrollingFrame)
+
+local pingMultiplierSlider = createEnhancedSlider("PING MULT", 0, 0.002, Settings.AutoPrediction.PingMultiplier, 8, function(value)
+    Settings.AutoPrediction.PingMultiplier = value
+end, PredictionScrollingFrame)
+
+local updateIntervalSlider = createEnhancedSlider("UPDATE INT", 0.1, 2, Settings.AutoPrediction.UpdateInterval, 3, function(value)
+    Settings.AutoPrediction.UpdateInterval = value
+end, PredictionScrollingFrame)
+
+local keybindContainer = Instance.new("Frame")
+keybindContainer.Size = UDim2.new(1, 0, 0, 60)
+keybindContainer.BackgroundTransparency = 1
+keybindContainer.LayoutOrder = #TriggerScrollingFrame:GetChildren()
+keybindContainer.Parent = TriggerScrollingFrame
+
+local keybindLabel = Instance.new("TextLabel")
+keybindLabel.Parent = keybindContainer
+keybindLabel.Size = UDim2.new(1, 0, 0, 20)
+keybindLabel.Position = UDim2.new(0, 0, 0, 0)
+keybindLabel.BackgroundTransparency = 1
+keybindLabel.TextColor3 = Color3.fromRGB(150, 200, 255)
+keybindLabel.Text = "KEYBIND: "..Settings.TriggerBot.Keybind
+keybindLabel.TextSize = 14
+keybindLabel.Font = Enum.Font.GothamBold
+keybindLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+local keybindBox = Instance.new("TextBox")
+keybindBox.Parent = keybindContainer
+keybindBox.Size = UDim2.new(1, 0, 0, 30)
+keybindBox.Position = UDim2.new(0, 0, 0, 25)
+keybindBox.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+keybindBox.Text = Settings.TriggerBot.Keybind
+keybindBox.PlaceholderText = "PRESS KEY..."
+keybindBox.PlaceholderColor3 = Color3.fromRGB(100, 150, 255)
+keybindBox.Font = Enum.Font.GothamBold
+keybindBox.TextSize = 14
+keybindBox.ClearTextOnFocus = false
+keybindBox.TextXAlignment = Enum.TextXAlignment.Center
+
+local keybindCorner = Instance.new("UICorner")
+keybindCorner.Parent = keybindBox
+keybindCorner.CornerRadius = UDim.new(0, 6)
+
+local keybindStroke = Instance.new("UIStroke")
+keybindStroke.Parent = keybindBox
+keybindStroke.Color = Color3.fromRGB(0, 150, 255)
+keybindStroke.Thickness = 2
+keybindStroke.Transparency = 0.2
+
+keybindBox.FocusLost:Connect(function(enterPressed)
+    if enterPressed then
+        local key = keybindBox.Text:upper()
+        if #key == 1 and key:match("%a") then
+            Settings.TriggerBot.Keybind = key
+            keybindBox.Text = key
+            keybindLabel.Text = "KEYBIND: "..key
+        else
+            keybindBox.Text = Settings.TriggerBot.Keybind
+        end
+    end
+end)
+
+keybindBox.MouseEnter:Connect(function() keybindBox.BackgroundColor3 = Color3.fromRGB(40, 40, 50) end)
+keybindBox.MouseLeave:Connect(function() keybindBox.BackgroundColor3 = Color3.fromRGB(30, 30, 40) end)
+
+local fflagsContainer = Instance.new("Frame")
+fflagsContainer.Size = UDim2.new(1, 0, 0, 180)
+fflagsContainer.BackgroundTransparency = 1
+fflagsContainer.LayoutOrder = 1
+fflagsContainer.Parent = FFlagsScrollingFrame
+
+local fflagsTitle = Instance.new("TextLabel")
+fflagsTitle.Parent = fflagsContainer
+fflagsTitle.Size = UDim2.new(1, 0, 0, 40)
+fflagsTitle.BackgroundTransparency = 1
+fflagsTitle.TextColor3 = Color3.fromRGB(220, 220, 220)
+fflagsTitle.Text = "FFLAGS"
+fflagsTitle.TextSize = 18
+fflagsTitle.Font = Enum.Font.GothamBold
+fflagsTitle.TextXAlignment = Enum.TextXAlignment.Center
+
+local fflagsDescription = Instance.new("TextLabel")
+fflagsDescription.Parent = fflagsContainer
+fflagsDescription.Size = UDim2.new(1, -10, 0, 50)
+fflagsDescription.Position = UDim2.new(0, 5, 0, 40)
+fflagsDescription.BackgroundTransparency = 1
+fflagsDescription.TextColor3 = Color3.fromRGB(180, 180, 180)
+fflagsDescription.Text = "Load custom configurations from JSON file."
+fflagsDescription.TextSize = 12
+fflagsDescription.Font = Enum.Font.Gotham
+fflagsDescription.TextWrapped = true
+fflagsDescription.TextXAlignment = Enum.TextXAlignment.Left
+
+local fflagsExecuteButton = Instance.new("TextButton")
+fflagsExecuteButton.Parent = fflagsContainer
+fflagsExecuteButton.Size = UDim2.new(0.8, 0, 0, 45)
+fflagsExecuteButton.Position = UDim2.new(0.1, 0, 0, 100)
+fflagsExecuteButton.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+fflagsExecuteButton.TextColor3 = Color3.fromRGB(220, 220, 220)
+fflagsExecuteButton.Text = "EXECUTE"
+fflagsExecuteButton.TextSize = 16
+fflagsExecuteButton.Font = Enum.Font.GothamBold
+fflagsExecuteButton.AutoButtonColor = false
+
+local fflagsButtonCorner = Instance.new("UICorner")
+fflagsButtonCorner.CornerRadius = UDim.new(0, 8)
+fflagsButtonCorner.Parent = fflagsExecuteButton
+
+local fflagsButtonStroke = Instance.new("UIStroke")
+fflagsButtonStroke.Parent = fflagsExecuteButton
+fflagsButtonStroke.Color = Color3.fromRGB(200, 200, 200)
+fflagsButtonStroke.Thickness = 2
+
+local fflagsStatus = Instance.new("TextLabel")
+fflagsStatus.Parent = fflagsContainer
+fflagsStatus.Size = UDim2.new(1, 0, 0, 30)
+fflagsStatus.Position = UDim2.new(0, 0, 0, 155)
+fflagsStatus.BackgroundTransparency = 1
+fflagsStatus.TextColor3 = Color3.fromRGB(150, 150, 150)
+fflagsStatus.Text = "STATUS: READY"
+fflagsStatus.TextSize = 12
+fflagsStatus.Font = Enum.Font.GothamBold
+fflagsStatus.TextXAlignment = Enum.TextXAlignment.Center
+
+local function executeFFlagsScript()
+    local success, err = pcall(function()
+        local HttpService = game:GetService("HttpService")
+
+        local function strip(flag)
+            return flag
+                :gsub("^DFInt", "")
+                :gsub("^DFFlag", "")
+                :gsub("^FFlag", "")
+                :gsub("^FInt", "")
+                :gsub("^DFString", "")
+                :gsub("^FString", "")
+        end
+
+        local folderName = "meow guy fflags"
+        local fileName = "fflags.json"
+        local filePath = folderName .. "/" .. fileName
+
+        if not isfolder or not isfolder(folderName) then
+            makefolder(folderName)
+        end
+
+        if not isfile or not isfile(filePath) then
+            local emptyJson = HttpService:JSONEncode({})
+            writefile(filePath, emptyJson)
+        end
+
+        if isfolder and isfolder(folderName) and isfile and isfile(filePath) then
+            local fileContent = readfile(filePath)
+            
+            if fileContent ~= "{}" and fileContent ~= "" then
+                local success, jsonData = pcall(function()
+                    return HttpService:JSONDecode(fileContent)
+                end)
+                
+                if success and jsonData then
+                    for flag, value in pairs(jsonData) do
+                        local clean = strip(flag)
+                        if getfflag(clean) ~= nil then
+                            pcall(setfflag, clean, tostring(value))
+                        end
+                    end
+                end
+            end
+        end
+        
+        return true
+    end)
+    
+    if success then
+        showNotification("FFLAGS", "CHECK EXECUTOR FOLDER", Color3.fromRGB(200, 200, 200))
+    else
+        showNotification("FFLAGS ERROR", "FAILED: " .. tostring(err), Color3.fromRGB(255, 50, 50))
+    end
+end
+
+fflagsExecuteButton.MouseEnter:Connect(function()
+    fflagsExecuteButton.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+    fflagsButtonStroke.Thickness = 3
+end)
+
+fflagsExecuteButton.MouseLeave:Connect(function()
+    fflagsExecuteButton.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    fflagsButtonStroke.Thickness = 2
+end)
+
+fflagsExecuteButton.MouseButton1Click:Connect(function()
+    fflagsStatus.Text = "STATUS: EXECUTING..."
+    fflagsExecuteButton.Text = "EXECUTING..."
+    fflagsExecuteButton.BackgroundColor3 = Color3.fromRGB(50, 50, 60)
+    
+    executeFFlagsScript()
+    
+    task.wait(1)
+    fflagsStatus.Text = "STATUS: DONE"
+    fflagsExecuteButton.Text = "EXECUTE"
+    fflagsExecuteButton.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    
+    task.wait(2)
+    fflagsStatus.Text = "STATUS: READY"
+end)
+
+local StatusBar = Instance.new("Frame")
+StatusBar.Parent = MainFrame
+StatusBar.Size = UDim2.new(1, -30, 0, 35)
+StatusBar.Position = UDim2.new(0, 15, 1, -45)
+StatusBar.BackgroundColor3 = Color3.fromRGB(20, 20, 25)
+StatusBar.BorderSizePixel = 0
+StatusBar.ZIndex = 100
+
+local StatusCorner = Instance.new("UICorner")
+StatusCorner.CornerRadius = UDim.new(0, 8)
+StatusCorner.Parent = StatusBar
+
+local StatusStroke = Instance.new("UIStroke")
+StatusStroke.Parent = StatusBar
+StatusStroke.Color = Color3.fromRGB(60, 60, 60)
+StatusStroke.Thickness = 2
+
+local StatusText = Instance.new("TextLabel")
+StatusText.Parent = StatusBar
+StatusText.Size = UDim2.new(1, 0, 1, 0)
+StatusText.BackgroundTransparency = 1
+StatusText.TextColor3 = Color3.fromRGB(150, 200, 255)
+StatusText.Text = "MEOWGUY SILENT AIM"
+StatusText.TextSize = 14
+StatusText.Font = Enum.Font.GothamBold
+StatusText.ZIndex = 101
+
+local uiVisible = false
+local lastTarget = nil
+local lastPositionUpdate = tick()
+
+AimbotTabButton.InputBegan:Connect(function()
+    AimbotScrollingFrame.Visible = true
+    TriggerScrollingFrame.Visible = false
+    PredictionScrollingFrame.Visible = false
+    FFlagsScrollingFrame.Visible = false
+    AimbotTabButton.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    AimbotTabButton.TextColor3 = Color3.fromRGB(220, 220, 255)
+    TriggerTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    TriggerTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    PredictionTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    PredictionTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    FFlagsTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    FFlagsTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    AimbotTabStroke.Thickness = 2
+    TriggerTabStroke.Thickness = 1
+    PredictionTabStroke.Thickness = 1
+    FFlagsTabStroke.Thickness = 1
+end)
+
+TriggerTabButton.InputBegan:Connect(function()
+    AimbotScrollingFrame.Visible = false
+    TriggerScrollingFrame.Visible = true
+    PredictionScrollingFrame.Visible = false
+    FFlagsScrollingFrame.Visible = false
+    TriggerTabButton.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    TriggerTabButton.TextColor3 = Color3.fromRGB(220, 220, 255)
+    AimbotTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    AimbotTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    PredictionTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    PredictionTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    FFlagsTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    FFlagsTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    TriggerTabStroke.Thickness = 2
+    AimbotTabStroke.Thickness = 1
+    PredictionTabStroke.Thickness = 1
+    FFlagsTabStroke.Thickness = 1
+end)
+
+PredictionTabButton.InputBegan:Connect(function()
+    AimbotScrollingFrame.Visible = false
+    TriggerScrollingFrame.Visible = false
+    PredictionScrollingFrame.Visible = true
+    FFlagsScrollingFrame.Visible = false
+    PredictionTabButton.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    PredictionTabButton.TextColor3 = Color3.fromRGB(220, 220, 255)
+    AimbotTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    AimbotTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    TriggerTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    TriggerTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    FFlagsTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    FFlagsTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    PredictionTabStroke.Thickness = 2
+    AimbotTabStroke.Thickness = 1
+    TriggerTabStroke.Thickness = 1
+    FFlagsTabStroke.Thickness = 1
+end)
+
+FFlagsTabButton.InputBegan:Connect(function()
+    AimbotScrollingFrame.Visible = false
+    TriggerScrollingFrame.Visible = false
+    PredictionScrollingFrame.Visible = false
+    FFlagsScrollingFrame.Visible = true
+    FFlagsTabButton.BackgroundColor3 = Color3.fromRGB(30, 30, 40)
+    FFlagsTabButton.TextColor3 = Color3.fromRGB(220, 220, 220)
+    AimbotTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    AimbotTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    TriggerTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    TriggerTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    PredictionTabButton.BackgroundColor3 = Color3.fromRGB(20, 20, 30)
+    PredictionTabButton.TextColor3 = Color3.fromRGB(180, 180, 220)
+    FFlagsTabStroke.Thickness = 2
+    AimbotTabStroke.Thickness = 1
+    TriggerTabStroke.Thickness = 1
+    PredictionTabStroke.Thickness = 1
+end)
+
+RunService.Heartbeat:Connect(function(deltaTime)
+    if SilentTarget and SilentTarget.Character and SilentTarget.Character.Parent then
+        if lastTarget ~= SilentTarget then
+            TargetTab.Visible = true
+            
+            pcall(function()
+                PlayerImage.Image = Players:GetUserThumbnailAsync(SilentTarget.UserId, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+            end)
+            
+            local tween = TweenService:Create(TargetTab, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+                Position = UDim2.new(1, -240, 0, 20)
+            })
+            tween:Play()
+            
+            targetData.lastPosition = nil
+            targetData.lastUpdate = tick()
+            targetData.isMoving = false
+            targetData.moveSpeed = 0
+        end
+        
+        PlayerName.Text = SilentTarget.Name
+        lastTarget = SilentTarget
+        
+        PredictionLabel.Text = "PRED: " .. string.format("%.3f", Settings.Prediction)
+        if Settings.AutoPrediction.Enabled then
+            PredictionLabel.Text = "PRED: " .. string.format("%.3f", Settings.Prediction) .. " (AUTO)"
+        else
+            PredictionLabel.Text = "PRED: " .. string.format("%.3f", Settings.Prediction)
+        end
+        OffsetLabel.Text = "X: " .. string.format("%.2f", Settings.Offsets.X) .. " | Y: " .. string.format("%.2f", Settings.Offsets.Y)
+        
+        local humanoid = SilentTarget.Character:FindFirstChild("Humanoid")
+        local rootPart = SilentTarget.Character:FindFirstChild("HumanoidRootPart")
+        
+        if humanoid and rootPart then
+            local health = humanoid.Health
+            local maxHealth = humanoid.MaxHealth
+            HealthFill.Size = UDim2.new(health / maxHealth, 0, 1, 0)
+            
+            local now = tick()
+            local timeDiff = now - targetData.lastUpdate
+            
+            if timeDiff >= 0.1 then
+                local currentPos = rootPart.Position
+                
+                if targetData.lastPosition then
+                    local distance = (currentPos - targetData.lastPosition).Magnitude
+                    local speed = distance / timeDiff
+                    
+                    targetData.moveSpeed = speed
+                    targetData.isMoving = speed > 2
+                    
+                    PlayerSpeed.Text = string.format("%.0f studs/s", speed)
+                    
+                    if speed > 16 then
+                        PlayerStatus.Text = "FAST"
+                        PlayerStatus.TextColor3 = Color3.fromHSV(0.1, 0.8, 1)
+                    elseif speed > 8 then
+                        PlayerStatus.Text = "RUNNING"
+                        PlayerStatus.TextColor3 = Color3.fromHSV(0.3, 0.8, 1)
+                    elseif speed > 2 then
+                        PlayerStatus.Text = "WALKING"
+                        PlayerStatus.TextColor3 = Color3.fromHSV(0.5, 0.8, 1)
+                    else
+                        PlayerStatus.Text = "IDLE"
+                        PlayerStatus.TextColor3 = Color3.fromHSV(0.7, 0.8, 1)
+                    end
+                end
+                
+                targetData.lastPosition = currentPos
+                targetData.lastUpdate = now
+            end
+            
+            local state = humanoid:GetState()
+            if state == Enum.HumanoidStateType.Freefall or state == Enum.HumanoidStateType.Jumping then
+                PlayerStatus.Text = "IN AIR"
+                PlayerStatus.TextColor3 = Color3.fromHSV(0.1, 0.8, 1)
+            elseif state == Enum.HumanoidStateType.Climbing then
+                PlayerStatus.Text = "CLIMBING"
+                PlayerStatus.TextColor3 = Color3.fromHSV(0.5, 0.8, 1)
+            elseif state == Enum.HumanoidStateType.Swimming then
+                PlayerStatus.Text = "SWIMMING"
+                PlayerStatus.TextColor3 = Color3.fromHSV(0.4, 0.8, 1)
+            end
+        end
+    else
+        if TargetTab.Visible then
+            local tween = TweenService:Create(TargetTab, TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+                Position = UDim2.new(1, 10, 0, 20)
+            })
+            tween:Play()
+            
+            tween.Completed:Connect(function()
+                PlayerName.Text = "NO TARGET"
+                PlayerStatus.Text = "IDLE"
+                PlayerSpeed.Text = "0 studs/s"
+                HealthFill.Size = UDim2.new(0, 0, 1, 0)
+                PlayerImage.Image = ""
+                PredictionLabel.Text = "PRED: " .. string.format("%.3f", Settings.Prediction)
+                OffsetLabel.Text = "X: " .. string.format("%.2f", Settings.Offsets.X) .. " | Y: " .. string.format("%.2f", Settings.Offsets.Y)
+                TargetTab.Visible = false
+                lastTarget = nil
+                targetData.lastPosition = nil
+            end)
+        end
+    end
+end)
+
+ToggleButton.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        uiVisible = not uiVisible
+        MainFrame.Visible = true
+        
+        local sound = Instance.new("Sound")
+        sound.SoundId = "rbxassetid://4590662766"
+        sound.Volume = 0.2
+        sound.Parent = ScreenGui
+        sound:Play()
+        
+        local tweenInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        
+        if uiVisible then
+            local tween = TweenService:Create(MainFrame, tweenInfo, {
+                Position = UDim2.new(0.5, -200, 0.5, -225)
+            })
+            tween:Play()
+            StatusText.Text = "MEOWGUY SILENT AIM"
+        else
+            local tween = TweenService:Create(MainFrame, tweenInfo, {
+                Position = UDim2.new(-0.4, 0, 0.5, -225)
+            })
+            tween:Play()
+            task.wait(0.3)
+            MainFrame.Visible = false
+        end
+    end
+end)
+
+UserInputService.InputBegan:Connect(function(input, gameProcessed)
+    if gameProcessed then return end
+    
+    if input.UserInputType == Enum.UserInputType.Keyboard and Settings.TriggerBot.Keybind ~= "" then
+        if input.KeyCode.Name:upper() == Settings.TriggerBot.Keybind then
+            TriggerBotActive = not TriggerBotActive
+            showNotification("TRIGGERBOT", TriggerBotActive and "ON" or "OFF", Color3.fromRGB(0, 150, 255))
+        end
+    end
+    
+    if input.KeyCode == Enum.KeyCode.RightControl then
+        uiVisible = not uiVisible
+        MainFrame.Visible = true
+        
+        local sound = Instance.new("Sound")
+        sound.SoundId = "rbxassetid://4590662766"
+        sound.Volume = 0.2
+        sound.Parent = ScreenGui
+        sound:Play()
+        
+        local tweenInfo = TweenInfo.new(0.3, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+        
+        if uiVisible then
+            local tween = TweenService:Create(MainFrame, tweenInfo, {
+                Position = UDim2.new(0.5, -200, 0.5, -225)
+            })
+            tween:Play()
+            StatusText.Text = "MEOWGUY SILENT AIM"
+        else
+            local tween = TweenService:Create(MainFrame, tweenInfo, {
+                Position = UDim2.new(-0.4, 0, 0.5, -225)
+            })
+            tween:Play()
+            task.wait(0.3)
+            MainFrame.Visible = false
+        end
+    end
+end)
+
+RunService.RenderStepped:Connect(function(deltaTime)
+    pulseTime = pulseTime + deltaTime * Settings.FOV.RotationSpeed
+    
+    local centerX, centerY
+    
+    if Settings.FOV.FollowMouse then
+        centerX = Mouse.X
+        centerY = Mouse.Y
+    elseif Settings.FOV.FollowTarget and SilentTarget and SilentTarget.Character and SilentHitPart then
+        local screenPosition, onScreen = Camera:WorldToViewportPoint(SilentHitPart.Position)
+        if onScreen then
+            centerX = screenPosition.X
+            centerY = screenPosition.Y
+        else
+            centerX = Camera.ViewportSize.X / 2
+            centerY = Camera.ViewportSize.Y / 2 - (GuiService:GetGuiInset().Y / 2)
+        end
+    else
+        centerX = Camera.ViewportSize.X / 2
+        centerY = Camera.ViewportSize.Y / 2 - (GuiService:GetGuiInset().Y / 2)
+    end
+    
+    local pulse = math.sin(pulseTime * 2) * 0.3 + 0.7
+    local scale = Settings.FOV.Size
+    
+    local angleX = pulseTime * 0.7
+    local angleY = pulseTime * 0.9
+    local angleZ = pulseTime * 1.1
+    
+    local function rotatePoint(v)
+        local y1 = v.Y * math.cos(angleX) - v.Z * math.sin(angleX)
+        local z1 = v.Y * math.sin(angleX) + v.Z * math.cos(angleX)
+        
+        local x2 = v.X * math.cos(angleY) + z1 * math.sin(angleY)
+        local z2 = -v.X * math.sin(angleY) + z1 * math.cos(angleY)
+        
+        local x3 = x2 * math.cos(angleZ) - y1 * math.sin(angleZ)
+        local y3 = x2 * math.sin(angleZ) + y1 * math.cos(angleZ)
+        
+        return Vector3.new(x3, y3, z2)
+    end
+    
+    local screenVertices = {}
+    for i = 1, 12 do
+        local rotated = rotatePoint(icosahedronBaseVertices[i])
+        local depthScale = 1 / (1 + rotated.Z * 0.001)
+        
+        local screenX = centerX + rotated.X * scale * depthScale
+        local screenY = centerY + rotated.Y * scale * depthScale
+        
+        screenVertices[i] = Vector2.new(screenX, screenY)
+        
+        if IcosahedronVertices[i] then
+            IcosahedronVertices[i].Position = Vector2.new(screenX, screenY)
+            local grayValue = 0.3 + (math.sin(pulseTime * 2 + i/12) * 0.2)
+            IcosahedronVertices[i].Color = Color3.fromRGB(
+                math.floor(80 * grayValue),
+                math.floor(80 * grayValue),
+                math.floor(80 * grayValue)
+            )
+            IcosahedronVertices[i].Radius = 3 + math.sin(pulseTime * 3 + i) * 1.5
+        end
+    end
+    
+    for i, edge in ipairs(icosahedronEdges) do
+        if IcosahedronLines[i] then
+            IcosahedronLines[i].From = screenVertices[edge[1]]
+            IcosahedronLines[i].To = screenVertices[edge[2]]
+            
+            local grayValue = 0.5 + (math.sin(pulseTime * 1.5 + i/30) * 0.3)
+            IcosahedronLines[i].Color = Color3.fromRGB(
+                math.floor(50 * grayValue),
+                math.floor(50 * grayValue),
+                math.floor(50 * grayValue)
+            )
+            IcosahedronLines[i].Thickness = 1.5 + math.sin(pulseTime * 2 + i) * 1
+        end
+    end
+    
+    if Settings.FOV.GlowEffect then
+        for i = 1, 8 do
+            if IcosahedronGlow[i] then
+                local angle = (i / 8) * math.pi * 2 + pulseTime * 3
+                local offset = Settings.FOV.Size * 0.8
+                local x = centerX + math.cos(angle) * offset
+                local y = centerY + math.sin(angle) * offset
+                
+                IcosahedronGlow[i].Position = Vector2.new(x, y)
+                IcosahedronGlow[i].Radius = 1.5 + math.sin(pulseTime * 4 + i) * 1
+            end
+        end
+    end
+    
+    ToggleStroke.Transparency = 1 - pulse
+    FrameStroke.Transparency = 1 - pulse
+    TitleStroke.Transparency = 1 - pulse
+    StatusStroke.Transparency = 1 - pulse
+    TargetStroke.Transparency = 1 - pulse
+    PlayerImageStroke.Transparency = 1 - pulse
+end)
+
+AimbotScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutAimbot.AbsoluteContentSize.Y + 20)
+TriggerScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutTrigger.AbsoluteContentSize.Y + 20)
+PredictionScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutPrediction.AbsoluteContentSize.Y + 20)
+FFlagsScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutFFlags.AbsoluteContentSize.Y + 20)
+
+UIListLayoutAimbot:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    AimbotScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutAimbot.AbsoluteContentSize.Y + 20)
+end)
+
+UIListLayoutTrigger:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    TriggerScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutTrigger.AbsoluteContentSize.Y + 20)
+end)
+
+UIListLayoutPrediction:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    PredictionScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutPrediction.AbsoluteContentSize.Y + 20)
+end)
+
+UIListLayoutFFlags:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    FFlagsScrollingFrame.CanvasSize = UDim2.new(0, 0, 0, UIListLayoutFFlags.AbsoluteContentSize.Y + 20)
+end)
+
+showNotification("MEOWGUY", "SILENT AIM LOADED", Color3.fromRGB(200, 200, 200))
